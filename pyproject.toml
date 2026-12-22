@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mkdocs-embed-external-markdown"
-version = "3.0.2"
-description = "Mkdocs plugin that allow to inject external markdown or markdown section from given url"
+version = "3.1.0"
+description = "Embed bounded external Markdown sources in MkDocs"
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "Stas Yakobov", email = "dev@3os.org"}]
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE.md"]
 keywords = [
   "mkdocs",
   "plugin",
@@ -19,25 +20,47 @@ keywords = [
   "markdown-section",
 ]
 classifiers = [
-  "License :: OSI Approved :: MIT License",
-  "Programming Language :: Python :: 3.9",
+  "Framework :: MkDocs",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
-    "Jinja2>=3.1.0",
-    "requests>=2.3.0"
+    "mkdocs>=1.6.1,<2",
+    "requests>=2.32.5,<3"
 ]
 
 [project.urls]
-Source = 'https://github.com/fire1ce/mkdocs-embed-external-markdown/'
+Homepage = "https://3os.org"
+Documentation = "https://3os.org/utilities/markdown-cheatsheet/external-markdown/"
+Source = "https://github.com/fire1ce/mkdocs-embed-external-markdown"
+Issues = "https://github.com/fire1ce/mkdocs-embed-external-markdown/issues"
+Changelog = "https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = [
-  "pytest>=7.4.3",
-  "mkdocs>=1.5.3",
+  "build>=1.3.0",
+  "pytest>=9.0.2",
+  "ruff>=0.15.0",
+  "twine>=6.2.0",
 ]
-
-[project.scripts]
 
 [project.entry-points."mkdocs.plugins"]
 external-markdown = "external_markdown.plugin:EmbedExternalMarkdown"
+
+[tool.setuptools.package-data]
+external_markdown = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
