@@ -13,5 +13,7 @@
 - Add deterministic cache/offline lock support and a sanitized build receipt
   containing native package provenance plus an optional Git Z tuple.
 - Modernize Python packaging, verification and publication workflows.
+- Add explicit security-reporting, community-support and sponsorship
+  boundaries without changing the MIT licence.
 
 Earlier release notes remain in [README.md](README.md).

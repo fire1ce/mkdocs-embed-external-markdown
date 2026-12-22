@@ -40,6 +40,9 @@ Documentation = "https://3os.org/utilities/markdown-cheatsheet/external-markdown
 Source = "https://github.com/fire1ce/mkdocs-embed-external-markdown"
 Issues = "https://github.com/fire1ce/mkdocs-embed-external-markdown/issues"
 Changelog = "https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CHANGELOG.md"
+Security = "https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/SECURITY.md"
+Support = "https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/SUPPORT.md"
+Funding = "https://github.com/sponsors/fire1ce"
 
 [project.optional-dependencies]
 test = [

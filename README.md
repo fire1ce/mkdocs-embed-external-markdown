@@ -159,6 +159,11 @@ docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' con
 
 See the [changelog](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CHANGELOG.md)
 and [credits](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CREDITS.md).
+Security reports follow the private route in
+[SECURITY.md](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/SECURITY.md).
+Maintenance can be supported through the repository's
+[funding links](https://github.com/sponsors/fire1ce); sponsorship does not
+change the MIT licence or buy issue priority.
 
 ## Changelog
 
