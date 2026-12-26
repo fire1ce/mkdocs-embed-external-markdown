@@ -1,4 +1,4 @@
-# MkDocs Embed External Markdown Plugin
+# MkDocs Embed External Markdown and Sources Plugin
 
 [![PyPI - Downloads][pypi-image]][pypi-url]
 [![contributions welcome][contributions-image]][contributions-url]
@@ -14,7 +14,8 @@
 ## About
 
 MkDocs Embed External Markdown injects a **section** or **full Markdown** content from a bounded URL.
-The goal is to embed different markdown from different sources inside your MkDocs project.
+It can also embed explicitly typed JSON, TOML, YAML and plain-text configuration sources as safe fenced
+source blocks. The established package name and Markdown language remain compatible.
 
 ## Installation
 
@@ -51,6 +52,17 @@ plugins:
       max_bytes: 1048576
       failure: error
       localize_images: true
+```
+
+`external-source` is an alias for the same plugin owner. Configure only one of
+the two entry points in a site:
+
+```yaml
+plugins:
+  - external-source:
+      allowed_hosts:
+        - raw.githubusercontent.com
+      failure: error
 ```
 
 ## Compatibility with GitHub private repositories
@@ -92,6 +104,31 @@ is provenance and never substitutes for SemVer.
 ```markdown
 {{ external_markdown('url', '## section name') }}
 ```
+
+`external_source` accepts a required **URL**, a required source **format**, and
+an optional Markdown section. The format is explicit; it is not inferred from
+remote bytes or a response header.
+
+```markdown
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.json', 'json') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.toml', 'toml') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.yaml', 'yaml') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.env', 'text') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/README.md', 'markdown', '## Usage') }}
+```
+
+| Format | Admitted paths | Build transform |
+| --- | --- | --- |
+| `markdown` | `.md`, `.markdown` | rendered by MkDocs after optional heading selection and link rewriting |
+| `json` | `.json` | parsed by Python's JSON owner, then embedded as a `json` source block |
+| `toml` | `.toml` | parsed by Python's native `tomllib`, then embedded as a `toml` source block |
+| `yaml` | `.yaml`, `.yml` | parsed with PyYAML's safe loader, then embedded as a `yaml` source block |
+| `text` | `.txt`, `.ini`, `.cfg`, `.conf`, `.env`, `.properties` | embedded as a `text` source block |
+
+JSON, TOML and YAML remain source text; parsing validates their declared
+grammar but does not normalize, reorder or rewrite their bytes. A non-Markdown
+source cannot select a Markdown heading. Its fence is chosen longer than every
+backtick run in the source, so source bytes cannot end the generated block.
 
 ### Full Markdown Content
 
@@ -139,9 +176,10 @@ Will produce the following page:
 
 ## Explicit macro transformation
 
-The plugin transforms only explicit `external_markdown(...)` calls. Other
-Jinja-like, Ansible and mathematical syntax remains source text. A documented
-external-Markdown expression can still be protected with a raw block:
+The plugin transforms only explicit `external_markdown(...)` and
+`external_source(...)` calls. Other Jinja-like, Ansible and mathematical
+syntax remains source text. A documented expression can still be protected
+with a raw block:
 
 ````markdown
 {% raw %}

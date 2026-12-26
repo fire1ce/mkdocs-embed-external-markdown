@@ -1,8 +1,9 @@
-"""Bounded external Markdown inclusion for MkDocs.
+"""Bounded external source inclusion for MkDocs.
 
 The plugin retains the historical ``external_markdown(url, section)`` syntax,
-but it no longer evaluates every page as an unrestricted Jinja template. Only
-explicit external-markdown expressions are transformed.
+and adds ``external_source(url, format, section)`` for explicitly typed source
+documents. It never evaluates a page as an unrestricted Jinja template. Only
+explicit external-source expressions are transformed.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import mimetypes
 import os
 import re
 import socket
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,7 @@ from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
 import requests
+import yaml
 from mkdocs.config import base
 from mkdocs.config import config_options as c
 from mkdocs.exceptions import PluginError
@@ -33,11 +36,36 @@ LOG = logging.getLogger("mkdocs.plugins.external_markdown")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 Z_TIME = re.compile(r"[0-9]{8}T[0-9]{6}Z\Z")
+SOURCE_FORMATS = ("markdown", "json", "toml", "yaml", "text")
+SOURCE_EXTENSIONS = {
+    "markdown": (".md", ".markdown"),
+    "json": (".json",),
+    "toml": (".toml",),
+    "yaml": (".yaml", ".yml"),
+    "text": (".txt", ".ini", ".cfg", ".conf", ".env", ".properties"),
+}
+SOURCE_CONTENT_TYPES = {
+    "markdown": {
+        "text/markdown", "text/plain", "text/x-markdown", "application/octet-stream",
+    },
+    "json": {
+        "application/json", "application/ld+json", "text/json", "text/plain",
+        "application/octet-stream",
+    },
+    "toml": {
+        "application/toml", "text/toml", "text/plain", "application/octet-stream",
+    },
+    "yaml": {
+        "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml",
+        "text/plain", "application/octet-stream",
+    },
+    "text": {"text/plain", "application/octet-stream"},
+}
 MARKDOWN_TYPE = {
     "text/markdown", "text/plain", "text/x-markdown", "application/octet-stream",
 }
 MACRO = re.compile(
-    r"\{\{\s*external_markdown\(\s*"
+    r"\{\{\s*(?P<function>external_markdown|external_source)\(\s*"
     r"(?P<arguments>(?:[^'\"()]|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")*)"
     r"\s*\)\s*\}\}", re.DOTALL,
 )
@@ -206,7 +234,9 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
         LOG.warning("%s", message)
         return ""
 
-    def _validate_url(self, url: str, *, markdown: bool) -> tuple[str, str]:
+    def _validate_url(
+        self, url: str, *, markdown: bool = False, source_format: str | None = None,
+    ) -> tuple[str, str]:
         try:
             parsed = urlsplit(url)
             host = (parsed.hostname or "").casefold()
@@ -220,8 +250,17 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
             raise PluginError("external-markdown URL port differs")
         if self.config.allowed_hosts and host not in self.config.allowed_hosts:
             raise PluginError(f"external-markdown host is outside allowed_hosts: {host}")
-        if markdown and not unquote(parsed.path).casefold().endswith(".md"):
-            raise PluginError("external-markdown source path must end in .md")
+        selected_format = source_format or ("markdown" if markdown else None)
+        if selected_format is not None:
+            if selected_format not in SOURCE_FORMATS:
+                raise PluginError("external-source format differs")
+            path = unquote(parsed.path).casefold()
+            extensions = SOURCE_EXTENSIONS[selected_format]
+            if not path.endswith(extensions):
+                expected = ", ".join(extensions)
+                raise PluginError(
+                    f"external-source {selected_format} path must end in {expected}"
+                )
         try:
             addresses = {row[4][0] for row in socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)}
         except OSError as exc:
@@ -250,8 +289,14 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
                 raise PluginError("external-markdown response exceeds the byte bound")
         return bytes(body)
 
-    def _fetch(self, url: str, *, markdown: bool, limit: int) -> FetchResult:
-        cache_key = sha256(canonical({"url": url, "markdown": markdown}))
+    def _fetch(
+        self, url: str, *, markdown: bool = False, limit: int,
+        source_format: str | None = None,
+    ) -> FetchResult:
+        selected_format = source_format or ("markdown" if markdown else None)
+        cache_shape = ({"url": url, "markdown": markdown}
+                       if source_format is None else {"url": url, "format": source_format})
+        cache_key = sha256(canonical(cache_shape))
         if cache_key in self._fetches:
             return self._fetches[cache_key]
         locked = (self._lock.get("sources") or {}).get(cache_key)
@@ -270,7 +315,11 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
             return result
         current, token_used, response = url, False, None
         for redirect in range(self.config.max_redirects + 1):
-            host, current = self._validate_url(current, markdown=markdown if redirect == 0 else False)
+            host, current = self._validate_url(
+                current,
+                markdown=markdown if redirect == 0 and source_format is None else False,
+                source_format=selected_format if redirect == 0 and source_format is not None else None,
+            )
             headers, used = self._request_headers(host)
             token_used = token_used or used
             try:
@@ -297,10 +346,12 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
             response.headers.get("Content-Type", "application/octet-stream")
             .split(";", 1)[0].strip().casefold()
         )
-        if markdown and content_type not in MARKDOWN_TYPE:
+        if selected_format is not None and content_type not in SOURCE_CONTENT_TYPES[selected_format]:
             response.close()
-            raise PluginError(f"external-markdown content type differs: {content_type}")
-        if not markdown and not (
+            raise PluginError(
+                f"external-source {selected_format} content type differs: {content_type}"
+            )
+        if selected_format is None and not (
             content_type.startswith(("image/", "video/", "audio/"))
             or content_type == "application/octet-stream"
         ):
@@ -322,11 +373,35 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
         return result
 
     @staticmethod
-    def _decode_markdown(result: FetchResult) -> str:
+    def _decode_source(result: FetchResult) -> str:
         try:
             return result.content.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise PluginError("external-markdown source is not UTF-8") from exc
+            raise PluginError("external-source is not UTF-8") from exc
+
+    @staticmethod
+    def _decode_markdown(result: FetchResult) -> str:
+        """Compatibility alias for callers of the historical helper."""
+        return EmbedExternalMarkdown._decode_source(result)
+
+    @staticmethod
+    def _validate_source_grammar(source: str, source_format: str) -> None:
+        try:
+            if source_format == "json":
+                json.loads(source)
+            elif source_format == "toml":
+                tomllib.loads(source)
+            elif source_format == "yaml":
+                yaml.safe_load(source)
+        except (json.JSONDecodeError, tomllib.TOMLDecodeError, yaml.YAMLError) as exc:
+            raise PluginError(f"external-source {source_format} grammar differs") from exc
+
+    @staticmethod
+    def _source_block(source: str, source_format: str) -> str:
+        longest = max((len(value) for value in re.findall(r"`+", source)), default=0)
+        fence = "`" * max(3, longest + 1)
+        body = source if source.endswith(("\n", "\r")) else f"{source}\n"
+        return f"{fence}{source_format}\n{body}{fence}\n"
 
     @staticmethod
     def _heading_parts(markdown: str) -> Iterable[tuple[int, int, str]]:
@@ -395,19 +470,42 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
             return f"{'!' if is_image else ''}[{match.group('label')}]({rewritten}{title})"
         return INLINE_LINK.sub(replace, markdown)
 
-    def external_markdown(self, url: str, section_name: str | None = None) -> str:
+    def external_source(
+        self, url: str, source_format: str, section_name: str | None = None, *,
+        _legacy_markdown: bool = False,
+    ) -> str:
         try:
-            self._validate_url(url, markdown=True)
-            result = self._fetch(url, markdown=True, limit=self.config.max_bytes)
-            markdown = self._decode_markdown(result)
-            selected = (self.extract_section_from_markdown(markdown, section_name)
-                        if section_name else self._without_first_h1(markdown))
-            if selected is None:
-                raise PluginError(f"external-markdown section is absent: {section_name}")
-            transformed = self.update_relative_links(selected, result.final_url)
+            if source_format not in SOURCE_FORMATS:
+                raise PluginError("external-source format differs")
+            if section_name and source_format != "markdown":
+                raise PluginError("external-source section is available only for markdown")
+            if _legacy_markdown:
+                self._validate_url(url, markdown=True)
+                result = self._fetch(url, markdown=True, limit=self.config.max_bytes)
+            else:
+                self._validate_url(url, source_format=source_format)
+                result = self._fetch(
+                    url, source_format=source_format, limit=self.config.max_bytes,
+                )
+            source = self._decode_source(result)
+            self._validate_source_grammar(source, source_format)
+            if source_format == "markdown":
+                selected = (self.extract_section_from_markdown(source, section_name)
+                            if section_name else self._without_first_h1(source))
+                if selected is None:
+                    raise PluginError(f"external-source section is absent: {section_name}")
+                transformed = self.update_relative_links(selected, result.final_url)
+            else:
+                transformed = self._source_block(source, source_format)
             cast = {
-                "key": sha256(canonical({"url": url, "section": section_name or ""})),
+                "key": sha256(canonical(
+                    {"url": url, "section": section_name or ""}
+                    if _legacy_markdown else {
+                        "url": url, "format": source_format, "section": section_name or "",
+                    }
+                )),
                 "page": self._active_page_url,
+                "format": source_format,
                 "requested_url_sha256": sha256(url.encode()),
                 "final_url_sha256": sha256(result.final_url.encode()),
                 "section_sha256": sha256((section_name or "").encode()),
@@ -422,26 +520,42 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
         except PluginError as exc:
             return self._fail(str(exc))
 
+    def external_markdown(self, url: str, section_name: str | None = None) -> str:
+        """Render the historical macro through the typed Markdown owner."""
+        return self.external_source(
+            url, "markdown", section_name, _legacy_markdown=True,
+        )
+
     @staticmethod
-    def _macro_arguments(source: str) -> tuple[str, str | None]:
+    def _macro_arguments(function: str, source: str) -> tuple[str, str, str | None]:
         try:
-            expression = ast.parse(f"external_markdown({source})", mode="eval").body
+            expression = ast.parse(f"{function}({source})", mode="eval").body
         except SyntaxError as exc:
-            raise PluginError("external-markdown expression differs") from exc
-        if (not isinstance(expression, ast.Call) or expression.keywords
-                or not 1 <= len(expression.args) <= 2
+            raise PluginError("external-source expression differs") from exc
+        expected = {"external_markdown": (1, 2), "external_source": (2, 3)}
+        bounds = expected.get(function)
+        if (bounds is None or not isinstance(expression, ast.Call) or expression.keywords
+                or not bounds[0] <= len(expression.args) <= bounds[1]
                 or any(not isinstance(item, ast.Constant) or not isinstance(item.value, str)
                        for item in expression.args)):
-            raise PluginError("external-markdown arguments must be one or two string literals")
-        return expression.args[0].value, expression.args[1].value if len(expression.args) == 2 else None
+            raise PluginError("external-source arguments differ")
+        values = [item.value for item in expression.args]
+        if function == "external_markdown":
+            return values[0], "markdown", values[1] if len(values) == 2 else None
+        return values[0], values[1], values[2] if len(values) == 3 else None
 
     def _render_segment(self, markdown: str) -> str:
         def replace(match: re.Match[str]) -> str:
+            function = match.group("function")
             try:
-                url, section = self._macro_arguments(match.group("arguments"))
+                url, source_format, section = self._macro_arguments(
+                    function, match.group("arguments"),
+                )
             except PluginError as exc:
                 return self._fail(str(exc))
-            return self.external_markdown(url, section)
+            if function == "external_markdown":
+                return self.external_markdown(url, section)
+            return self.external_source(url, source_format, section)
         return MACRO.sub(replace, markdown)
 
     def on_page_markdown(self, markdown: str, page, **_kwargs) -> str:
@@ -507,6 +621,7 @@ class EmbedExternalMarkdown(BasePlugin[ExternalMarkdownConfig]):
         body = {
             "kind": "external-markdown-build-receipt", "schema": 1,
             "native_version": native_version(), "plugin_z_tuple": plugin_tuple,
+            "source_formats": list(SOURCE_FORMATS),
             "lock_sha256": lock_root,
             "casts": sorted(self._casts, key=lambda row: (row["page"], row["key"])),
             "pages": {key: self._page_outputs[key] for key in sorted(self._page_outputs)},

@@ -61,7 +61,7 @@ def test_update_relative_links(tmp_path, label, target, expected):
 def test_explicit_macro_does_not_render_unrelated_jinja(tmp_path, monkeypatch):
     plugin = configured(tmp_path, localize_images=False)
     body = b"# Remote\n\n## Install\ntext\n\n## Next\nignored\n"
-    monkeypatch.setattr(plugin, "_validate_url", lambda url, markdown: ("example.test", url))
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("example.test", url))
     monkeypatch.setattr(plugin.session, "get", lambda url, **kwargs: Response(body, url=url))
     page = SimpleNamespace(url="docs/", file=SimpleNamespace(src_uri="docs.md"))
     source = ("# Local\n\n{{ unrelated.value }}\n\n"
@@ -70,6 +70,115 @@ def test_explicit_macro_does_not_render_unrelated_jinja(tmp_path, monkeypatch):
     assert "{{ unrelated.value }}" in result
     assert "text" in result
     assert "ignored" not in result
+    legacy_key = sha256(canonical({
+        "url": "https://example.test/README.md", "markdown": True,
+    }))
+    assert legacy_key in plugin._fetches
+
+
+@pytest.mark.parametrize(
+    ("source_format", "path", "content_type", "body", "expected"),
+    [
+        ("json", "config.json", "application/json", b'{"enabled": true}\n', "```json"),
+        ("toml", "config.toml", "application/toml", b'enabled = true\n', "```toml"),
+        ("yaml", "config.yaml", "application/yaml", b'enabled: true\n', "```yaml"),
+        ("text", "config.txt", "text/plain", b'enabled=true\n', "```text"),
+    ],
+)
+def test_external_source_renders_validated_source_block(
+    tmp_path, monkeypatch, source_format, path, content_type, body, expected,
+):
+    plugin = configured(tmp_path)
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("example.test", url))
+    monkeypatch.setattr(
+        plugin.session, "get", lambda url, **kwargs: Response(body, url=url, content_type=content_type),
+    )
+    page = SimpleNamespace(url="docs/", file=SimpleNamespace(src_uri="docs.md"))
+    source = f"{{{{ external_source('https://example.test/{path}', '{source_format}') }}}}"
+    result = plugin.on_page_markdown(source, page)
+    assert result.startswith(expected)
+    assert body.decode() in result
+    assert plugin._casts[-1]["format"] == source_format
+    typed_key = sha256(canonical({
+        "url": f"https://example.test/{path}", "format": source_format,
+    }))
+    assert typed_key in plugin._fetches
+
+
+def test_external_source_markdown_preserves_section_semantics(tmp_path, monkeypatch):
+    plugin = configured(tmp_path)
+    body = b"# Remote\n\n## Install\ntext\n\n## Next\nignored\n"
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("example.test", url))
+    monkeypatch.setattr(plugin.session, "get", lambda url, **kwargs: Response(body, url=url))
+    page = SimpleNamespace(url="docs/", file=SimpleNamespace(src_uri="docs.md"))
+    source = "{{ external_source('https://example.test/README.md', 'markdown', '## Install') }}"
+    result = plugin.on_page_markdown(source, page)
+    assert "text" in result
+    assert "ignored" not in result
+    assert plugin._casts[-1]["format"] == "markdown"
+
+
+def test_source_block_chooses_fence_longer_than_source_content():
+    result = EmbedExternalMarkdown._source_block("value = ```literal```\n", "toml")
+    assert result.startswith("````toml\n")
+    assert result.endswith("````\n")
+
+
+@pytest.mark.parametrize(
+    ("source_format", "source"),
+    [("json", "{"), ("toml", "key = ["), ("yaml", "[broken")],
+)
+def test_external_source_rejects_invalid_native_grammar(tmp_path, source_format, source):
+    plugin = configured(tmp_path)
+    with pytest.raises(PluginError, match=f"{source_format} grammar differs"):
+        plugin._validate_source_grammar(source, source_format)
+
+
+def test_external_source_rejects_section_for_non_markdown(tmp_path):
+    plugin = configured(tmp_path)
+    plugin.config.failure = "warn"
+    assert plugin.external_source(
+        "https://example.test/config.json", "json", "## Invalid",
+    ) == ""
+
+
+def test_external_source_rejects_format_extension_mismatch(tmp_path, monkeypatch):
+    plugin = configured(tmp_path)
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda *args, **kwargs: [(None, None, None, None, ("93.184.216.34", 443))],
+    )
+    with pytest.raises(PluginError, match="json path must end in .json"):
+        plugin._validate_url("https://example.test/config.yaml", source_format="json")
+
+
+def test_external_source_rejects_content_type_mismatch(tmp_path, monkeypatch):
+    plugin = configured(tmp_path)
+    source = "https://example.test/config.json"
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("example.test", url))
+    monkeypatch.setattr(
+        plugin.session, "get",
+        lambda url, **kwargs: Response(b'{"ok": true}', url=url, content_type="text/html"),
+    )
+    with pytest.raises(PluginError, match="json content type differs"):
+        plugin._fetch(source, source_format="json", limit=1024)
+
+
+def test_external_source_requires_utf8(tmp_path):
+    from external_markdown.plugin import FetchResult
+
+    result = FetchResult("source", "source", b"\xff", "text/plain", None, None, False)
+    with pytest.raises(PluginError, match="not UTF-8"):
+        EmbedExternalMarkdown._decode_source(result)
+
+
+def test_external_source_arguments_are_literal_and_typed(tmp_path):
+    plugin = configured(tmp_path)
+    assert plugin._macro_arguments("external_source", "'x.json', 'json'") == (
+        "x.json", "json", None,
+    )
+    with pytest.raises(PluginError, match="arguments differ"):
+        plugin._macro_arguments("external_source", "variable, 'json'")
 
 
 def test_raw_block_preserves_documented_macro(tmp_path):
@@ -84,7 +193,7 @@ def test_private_relative_image_is_localized_without_exposing_token(tmp_path, mo
     plugin._active_page_url = "guide/"
     image = b"PNG"
     monkeypatch.setenv("GH_TOKEN", "secret")
-    monkeypatch.setattr(plugin, "_validate_url", lambda url, markdown: ("raw.githubusercontent.com", url))
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("raw.githubusercontent.com", url))
 
     def request(url, **kwargs):
         assert kwargs["headers"] == {"Authorization": "Bearer secret"}
@@ -180,11 +289,12 @@ def test_receipt_carries_z_tuple_and_no_secret(tmp_path, monkeypatch):
         "state": "observed",
     }
     assert "secret" not in json.dumps(receipt).casefold()
+    assert receipt["source_formats"] == ["markdown", "json", "toml", "yaml", "text"]
 
 
 def test_request_failures_do_not_echo_url(tmp_path, monkeypatch):
     plugin = configured(tmp_path)
-    monkeypatch.setattr(plugin, "_validate_url", lambda url, markdown: ("example.test", url))
+    monkeypatch.setattr(plugin, "_validate_url", lambda url, **kwargs: ("example.test", url))
 
     def request(*args, **kwargs):
         raise requests.ConnectionError("network")

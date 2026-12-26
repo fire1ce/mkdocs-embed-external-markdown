@@ -15,5 +15,12 @@
 - Modernize Python packaging, verification and publication workflows.
 - Add explicit security-reporting, community-support and sponsorship
   boundaries without changing the MIT licence.
+- Add the `external-source` entry-point alias and explicit
+  `external_source(url, format, section)` language for Markdown, JSON, TOML,
+  YAML and plain-text configurations while retaining `external-markdown` and
+  `external_markdown(url, section)` compatibility.
+- Validate source extensions, content types, UTF-8 and the declared JSON,
+  TOML or YAML grammar. Non-Markdown sources retain their bytes inside a
+  dynamically bounded source fence, and build receipts name every cast format.
 
 Earlier release notes remain in [README.md](README.md).

@@ -29,3 +29,11 @@ remote source. Tokens remain scoped by the configured token hosts; generated
 browser assets must contain no credential. A report about a third-party source,
 GitHub account, MkDocs installation or hosting provider may be redirected to
 that native owner.
+
+Every external source has an explicit format and matching filename extension.
+The response must return an admitted content type and valid UTF-8. JSON, TOML
+and YAML pass their native safe parser before their original text is placed in
+a source fence; source data is never evaluated as a template or executable
+configuration. Markdown alone enters the Markdown rendering path. Keep
+`allowed_hosts` narrow and prefer immutable revision URLs plus the offline
+lock for reproducible publication.
