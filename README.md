@@ -1,4 +1,4 @@
-# MkDocs Embed External Markdown Plugin
+# MkDocs Embed External Markdown and Sources Plugin
 
 [![PyPI - Downloads][pypi-image]][pypi-url]
 [![contributions welcome][contributions-image]][contributions-url]
@@ -13,8 +13,9 @@
 
 ## About
 
-MkDocs Embed External Markdown plugin that allows to inject **section** or **full markdown** content from a given url.
-The goal is to embed different markdown from different sources inside your MkDocs project.
+MkDocs Embed External Markdown injects a **section** or **full Markdown** content from a bounded URL.
+It can also embed explicitly typed JSON, TOML, YAML and plain-text configuration sources as safe fenced
+source blocks. The established package name and Markdown language remain compatible.
 
 ## Installation
 
@@ -44,12 +45,52 @@ Enable the plugin in your `mkdocs.yml` file:
 
 ```yaml
 plugins:
-  - external-markdown
+  - external-markdown:
+      allowed_hosts:
+        - raw.githubusercontent.com
+      timeout_seconds: 10
+      max_bytes: 1048576
+      failure: error
+      localize_images: true
 ```
 
-## Compatibility with Github private repos
+`external-source` is an alias for the same plugin owner. Configure only one of
+the two entry points in a site:
 
-If the GH_TOKEN environment variable is set with an authorized personal access token then the authorization header will be added to the request and content from private repositories can be fetched
+```yaml
+plugins:
+  - external-source:
+      allowed_hosts:
+        - raw.githubusercontent.com
+      failure: error
+```
+
+## Compatibility with GitHub private repositories
+
+If `GH_TOKEN` is set, it is sent only to hosts listed in `token_hosts` (GitHub
+API, GitHub and GitHub Raw by default). Relative images from an authenticated
+Markdown source are fetched during the build and written as content-addressed
+generated assets, so the browser never receives the token. This closes
+[issue 19](https://github.com/fire1ce/mkdocs-embed-external-markdown/issues/19).
+
+## Reproducible sources and Z tuples
+
+The plugin can cache exact source bytes and require an
+`external-markdown.lock.json` file in offline builds. Every build writes a
+sanitized `external-markdown-receipt.json` containing source and transformed
+output hashes. Optional `repository`, `revision`, `observed_z` and
+`artifact_sha256` configuration fields form a Git Z tuple:
+
+Set `cache_dir`, `lock_file` and `update_lock: true` in an attended network
+build to create the lock. Set `offline: true` in reproducible builds to refuse
+network access and accept only byte-equal cached sources.
+
+```text
+(repository, Z, commit) + artifact SHA-256 + package tree root
+```
+
+The native package version remains the compatibility coordinate. The Z tuple
+is provenance and never substitutes for SemVer.
 
 ## Usage
 
@@ -58,11 +99,36 @@ If the GH_TOKEN environment variable is set with an authorized personal access t
 - **"##/###/####..."** header (h2/h3/h4...) will be **removed** from source **section** content so you can use use your own header
 - Supports multiple **sections** from any source
 
-`external_markdown` requires 2 parameters: **url** and **section name**.
+`external_markdown` accepts a required **URL** and an optional **section name**.
 
-```makrdown
+```markdown
 {{ external_markdown('url', '## section name') }}
 ```
+
+`external_source` accepts a required **URL**, a required source **format**, and
+an optional Markdown section. The format is explicit; it is not inferred from
+remote bytes or a response header.
+
+```markdown
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.json', 'json') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.toml', 'toml') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.yaml', 'yaml') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/config.env', 'text') }}
+{{ external_source('https://raw.githubusercontent.com/owner/repository/commit/README.md', 'markdown', '## Usage') }}
+```
+
+| Format | Admitted paths | Build transform |
+| --- | --- | --- |
+| `markdown` | `.md`, `.markdown` | rendered by MkDocs after optional heading selection and link rewriting |
+| `json` | `.json` | parsed by Python's JSON owner, then embedded as a `json` source block |
+| `toml` | `.toml` | parsed by Python's native `tomllib`, then embedded as a `toml` source block |
+| `yaml` | `.yaml`, `.yml` | parsed with PyYAML's safe loader, then embedded as a `yaml` source block |
+| `text` | `.txt`, `.ini`, `.cfg`, `.conf`, `.env`, `.properties` | embedded as a `text` source block |
+
+JSON, TOML and YAML remain source text; parsing validates their declared
+grammar but does not normalize, reorder or rewrite their bytes. A non-Markdown
+source cannot select a Markdown heading. Its fence is chosen longer than every
+backtick run in the source, so source bytes cannot end the generated block.
 
 ### Full Markdown Content
 
@@ -108,37 +174,12 @@ Will produce the following page:
 
 ![MkDocs Embed External Markdown Plugin](https://user-images.githubusercontent.com/16795594/155761254-17b47e65-d27e-438b-a476-15bd04fdc3ec.jpg)
 
-## How To Prevent Accidental Interpretation Of `Jinja-like` Statements
+## Explicit macro transformation
 
-The most frequent issue when adding the `MkDocs Embed External Markdown Plugin` to an existing mkdocs project, is that some markdown pages may not be rendered correctly, or cause a syntax error, or some other error.
-
-The reason is that if Jinja2 template engine in the **MkDocs Embed External Markdown Plugin** meets any text that has the standard markers (typically starting with `{%`} or `{{`) this will cause a conflict: it will try to interpret that text as a macro and fail to behave properly.
-
-The most likely places where this can occur are the following:
-
-| Location in Markdown file (Block or Inline) | Description                                                                                                |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Code**                                    | Documented Jinja2 statements (or similar syntax), LaTeX                                                    |
-| **Maths**                                   | LaTeX statements                                                                                           |
-| _*Elsewhere*_                               | Some pre-existing templating or macro language, typically with some constructs starting with `{#` or `{{`. |
-
-### Code Blocks Containing Similar Languages
-
-With MkDocs, this situation typically occurs when the website
-is documenting an application that relies on a
-[djangolike/jinjalike language](https://medium.com/@i5ar/template-languages-a7b362971cbc) like:
-
-- Django Template Language
-- Jinja2 (Python)
-- Nunjucks (Javascript)
-- Twig (PHP)
-- ...
-
-This may also happen for pages that documents
-[Ansible](https://ansible-docs.readthedocs.io/zh/stable-2.0/rst/intro.html) directives, which often contain
-[variables expressed in a Jinja2 syntax](https://ansible-docs.readthedocs.io/zh/stable-2.0/rst/playbooks_variables.html#using-variables-about-jinja2).
-
-### Solutions - Explicitly Marking The Snippets as `raw`
+The plugin transforms only explicit `external_markdown(...)` and
+`external_source(...)` calls. Other Jinja-like, Ansible and mathematical
+syntax remains source text. A documented expression can still be protected
+with a raw block:
 
 ````markdown
 {% raw %}
@@ -153,6 +194,14 @@ docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' con
 ## Known Issues
 
 - [ ]
+
+See the [changelog](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CHANGELOG.md)
+and [credits](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/CREDITS.md).
+Security reports follow the private route in
+[SECURITY.md](https://github.com/fire1ce/mkdocs-embed-external-markdown/blob/main/SECURITY.md).
+Maintenance can be supported through the repository's
+[funding links](https://github.com/sponsors/fire1ce); sponsorship does not
+change the MIT licence or buy issue priority.
 
 ## Changelog
 
